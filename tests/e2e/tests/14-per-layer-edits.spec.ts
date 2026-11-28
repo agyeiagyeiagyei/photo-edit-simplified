@@ -13,23 +13,24 @@ const snapshot = (page: Page, key = '__before') =>
     (window as any)[k] = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
   }, key);
 
-const diffSinceSnapshot = (page: Page, key = '__before') =>
-  canvas(page).evaluate((c: HTMLCanvasElement, k: string) => {
+/** Pixels that moved by more than `level` in any channel since the snapshot. */
+const diffSinceSnapshot = (page: Page, key = '__before', level = 8) =>
+  canvas(page).evaluate((c: HTMLCanvasElement, [k, level]) => {
     const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
     const base = (window as any)[k] as Uint8ClampedArray;
     if (!base || base.length !== d.length) return -1;
     let n = 0;
     for (let i = 0; i < d.length; i += 4) {
       if (
-        Math.abs(d[i] - base[i]) > 8 ||
-        Math.abs(d[i + 1] - base[i + 1]) > 8 ||
-        Math.abs(d[i + 2] - base[i + 2]) > 8
+        Math.abs(d[i] - base[i]) > level ||
+        Math.abs(d[i + 1] - base[i + 1]) > level ||
+        Math.abs(d[i + 2] - base[i + 2]) > level
       ) {
         n++;
       }
     }
     return n;
-  }, key);
+  }, [key, level] as [string, number]);
 
 // A rebuild leaves the previous service worker armed, and its "New version
 // ready" toast is fixed over the bottom of the preview, where it swallows
@@ -152,7 +153,7 @@ test('text layer: handle drags and the Rotate tab act on the layer, not the phot
   expect(errors, errors.join('\n')).toEqual([]);
 });
 
-test('image layer: colour, heal, clone and transforms stay on the layer', async ({ page }) => {
+test('image layer: colour, heal, clone and transforms stay on the layer', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   const errors = trackErrors(page);
   await open(page);
@@ -208,7 +209,13 @@ test('image layer: colour, heal, clone and transforms stay on the layer', async 
     { x: c.x + c.width / 2 + 60, y: c.y + c.height / 2 + 20 },
   );
   await page.waitForTimeout(1000);
-  expect(await diffSinceSnapshot(page), 'healing did not change the image layer').toBeGreaterThan(20);
+  // The 1536 px ring is drawn into the 800 px photo's frame, so on screen it
+  // is resampled to half size as the photo's frame would be (#73). A heal
+  // there moves many pixels by a few levels rather than a few by more than 8,
+  // which only the old one-step canvas draw (aliasing) produced.
+  const healed = await diffSinceSnapshot(page, '__before', 3);
+  testInfo.annotations.push({ type: 'metric', description: `layer_heal_changed_px=${healed}` });
+  expect(healed, 'healing did not change the image layer').toBeGreaterThan(20);
 
   // Clone stamps from the layer's own pixels.
   await clickTab(page, 'Layers');
@@ -226,7 +233,9 @@ test('image layer: colour, heal, clone and transforms stay on the layer', async 
     { x: c.x + c.width / 2 + 120, y: c.y + c.height / 2 + 20 },
   );
   await page.waitForTimeout(1000);
-  expect(await diffSinceSnapshot(page), 'cloning did not change the image layer').toBeGreaterThan(20);
+  const cloned = await diffSinceSnapshot(page, '__before', 3);
+  testInfo.annotations.push({ type: 'metric', description: `layer_clone_changed_px=${cloned}` });
+  expect(cloned, 'cloning did not change the image layer').toBeGreaterThan(20);
 
   // Transform handles and the Rotate tab act on the image layer.
   await clickTab(page, 'Layers');

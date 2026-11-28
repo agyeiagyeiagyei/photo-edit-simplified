@@ -2060,6 +2060,18 @@ pub fn export_photo(
     ]))
 }
 
+/// An image layer resampled to the size it is drawn at (#73), off the app
+/// thread: the same filter as the photo's frame, with colours weighted by
+/// alpha so a transparent pixel lends nothing to an edge.
+#[wasm_bindgen]
+pub fn resample_layer(rgba: Uint8Array, w: u32, h: u32, dw: u32, dh: u32) -> Result<JsValue, JsValue> {
+    let (w, h, dw, dh) = (w as usize, h as usize, dw as usize, dh as usize);
+    if dw == 0 || dh == 0 || rgba.length() as usize != w * h * 4 {
+        return Err(JsValue::from_str("bad layer size"));
+    }
+    Ok(js_buf(resample::resample_alpha(&rgba.to_vec(), w, h, dw, dh)))
+}
+
 /// Encode RGBA pixels as a 4:4:4 JPEG carrying the sRGB ICC profile.
 /// `rgba` arrives as a transferred ArrayBuffer from the export canvas, so
 /// the encode runs off the main thread. Returns the JPEG bytes as a
