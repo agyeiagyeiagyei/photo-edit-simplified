@@ -107,10 +107,16 @@ test('an image layer at Fit is no grainier than the photo under it (#73)', async
   await page.locator('.select-row button', { hasText: /^Copy to layer$/ }).click();
   await clickTab(page, 'Layers');
   await expect(page.locator('.layer-row')).toHaveCount(1, { timeout: 60_000 });
-  await settle(page);
+  // Both readings at the size the view settles on: a sharp frame landing
+  // between them would compare a soft canvas with a sharp one.
+  const width = () => canvas(page).evaluate((c: HTMLCanvasElement) => c.width);
+  await settle(page, 2500);
+  const w0 = await width();
   const shown = await grain(page);
   await page.locator('.layer-row .icon-btn').first().click();
-  await settle(page);
+  await expect.poll(width, { timeout: 30_000 }).toBe(w0);
+  await settle(page, 2500);
+  expect(await width(), 'the view changed size between the two readings').toBe(w0);
   const hidden = await grain(page);
 
   const ratio = shown / hidden;
