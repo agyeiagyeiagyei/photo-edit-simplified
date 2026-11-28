@@ -264,6 +264,15 @@ pub(crate) fn evict_full_lru() {
     }
 }
 
+/// A RAW's developed frame is the photo's size. The import only knew the
+/// embedded camera JPEG's, and a DNG without a full-size one reports its small
+/// preview, which threw off Fit, 100% and the zoom's sensor-pixel check (#70).
+pub(crate) fn adopt_frame_dims(items: &mut [MediaItem], id: usize, (w, h): (usize, usize)) {
+    if let Some(m) = items.iter_mut().find(|m| m.id == id).filter(|_| w > 0 && h > 0) {
+        (m.width, m.height) = (w, h);
+    }
+}
+
 /// Record that the worker now holds a freshly decoded full-res frame. The
 /// pixels themselves never come to this thread; only the flags land here.
 /// Runs waiters and nudges items so pending hi-res renders reschedule.
@@ -286,7 +295,7 @@ pub(crate) fn materialize_full(state: AppState, id: usize, dims: (usize, usize),
     for w in waiters {
         w();
     }
-    state.items.update(|_| {});
+    state.items.update(|v| adopt_frame_dims(v, id, dims));
     // An `items` update raised from this spawned task does not flush the
     // render effect (the restored selection stayed on its 1024px preview);
     // `hi_built` is the signal that effect listens to for exactly this.

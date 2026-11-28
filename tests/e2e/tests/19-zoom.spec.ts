@@ -531,6 +531,35 @@ test.describe('view zoom (#46)', () => {
     await ctx.close();
   });
 
+  // Issue #70: a DNG without a full-size camera JPEG was sized from its small
+  // embedded preview (650×500 for the 2600×2000 synthetic DNG), so Fit read
+  // 100% and the 100% button did nothing. A develop reports the sensor's
+  // frame, and the photo takes that size.
+  test('a DNG is sized from its sensor, so Fit and 100% are true (#70)', async ({ browser }) => {
+    const dng = rawFixtures().find((p) => /synthetic/i.test(p));
+    test.skip(!dng, 'no synthetic DNG in dl-raw');
+    test.setTimeout(120_000);
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    const errors = trackErrors(page);
+    await openApp(page);
+    await importFiles(page, [dng!]);
+    await clickTab(page, 'RAW');
+    // At Fit the 2600 px sensor fills the canvas width: about a third here.
+    await expect.poll(() => pctNum(page), { timeout: 60_000 }).toBeLessThan(60);
+    const fit = Math.round(((await canvasSize(page)).cw / 2600) * 100);
+    expect(Math.abs((await pctNum(page)) - fit), `Fit reads ${await pctNum(page)}%, expected about ${fit}%`)
+      .toBeLessThanOrEqual(1);
+    await page.locator('.zoom-cluster .zoom-native').click();
+    await expect.poll(() => pctNum(page)).toBe(100);
+    // At 100% one sensor pixel is one CSS pixel: the backing must reach it.
+    await expect
+      .poll(async () => { const s = await canvasSize(page); return s.w / s.cw; }, { timeout: 60_000 })
+      .toBeGreaterThan(0.95);
+    expect(errors).toEqual([]);
+    await ctx.close();
+  });
+
   // QA B3 (R7): with Blur on, the zoomed window's outer pixels must match the
   // export too. Without an apron the outer 2 px were 7.7 levels off.
   test('the edge of a zoomed, blurred view matches the export', async ({ page }) => {
