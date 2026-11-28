@@ -88,7 +88,11 @@ async function settle(page: Page, stableMs = 1500) {
 
 test('an image layer at Fit is no grainier than the photo under it (#73)', async ({ browser }, testInfo) => {
   test.setTimeout(180_000);
-  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
+  // Wide enough that the view is a sharp frame from the worker, which makes
+  // the photo with the same resampler as the layer. A narrower view shows
+  // the 1024 px import preview, which the browser's own scaler made, and
+  // that scaler differs between platforms (Linux leaves more grain).
+  const ctx = await browser.newContext({ viewport: { width: 1900, height: 1200 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const errors = trackErrors(page);
   await openApp(page);
@@ -112,6 +116,7 @@ test('an image layer at Fit is no grainier than the photo under it (#73)', async
   const width = () => canvas(page).evaluate((c: HTMLCanvasElement) => c.width);
   await settle(page, 2500);
   const w0 = await width();
+  expect(w0, 'the view should be a sharp frame, wider than the 1024 px preview').toBeGreaterThan(1075);
   const shown = await grain(page);
   await page.locator('.layer-row .icon-btn').first().click();
   await expect.poll(width, { timeout: 30_000 }).toBe(w0);
