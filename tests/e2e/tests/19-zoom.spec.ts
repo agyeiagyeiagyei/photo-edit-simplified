@@ -408,11 +408,15 @@ test.describe('view zoom (#46)', () => {
     };
     const wrap = page.locator('.canvas-wrap');
 
+    // The develop sets the photo's size (#70), and with it the Fit zoom.
+    await expect(page.locator('.developing-badge')).toHaveCount(0, { timeout: 60_000 });
+
     // At Fit there is nothing to pan, and the photo shows no hand.
     await clickTab(page, 'Color');
     await expect(wrap).not.toHaveClass(/pannable/);
+    const fit = await pctNum(page);
     await zoomIn(page); // 1.4x Fit
-    await expect.poll(() => pctNum(page)).toBeCloseTo(140, 0);
+    await expect.poll(async () => Math.abs((await pctNum(page)) - fit * 1.4)).toBeLessThanOrEqual(1);
     await expect(wrap).toHaveClass(/pannable/);
 
     // Drag right by 10% of the canvas on Color: the point under the centre
@@ -440,7 +444,7 @@ test.describe('view zoom (#46)', () => {
     // The zoom buttons sit over the photo and still take their clicks.
     await clickTab(page, 'RAW');
     await page.locator('.zoom-cluster button[title="Fit (0)"]').click();
-    await expect.poll(() => pctNum(page)).toBeCloseTo(100, 0);
+    await expect.poll(() => pctNum(page)).toBe(fit);
     expect(errors, errors.join('\n')).toEqual([]);
   });
 
