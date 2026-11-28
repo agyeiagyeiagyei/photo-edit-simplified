@@ -378,6 +378,20 @@ async function settledPatch(page: Page, x: number, y: number, half = 0.04): Prom
 
 const rgbGap = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 
+/**
+ * Spots clear of every edit in these tests, for "Highlights still acts on the
+ * photo". Highlights barely moves a dark area: the CI camera RAW (#71) has
+ * shaded foliage at (0.12, 0.12), where it moves 0.6 levels with no edit at
+ * all. So the check takes the most any of these spots moved.
+ */
+const LIVE: [number, number][] = [[0.12, 0.12], [0.12, 0.5], [0.3, 0.3]];
+const liveGap = (a: number[][], b: number[][]) => Math.max(...a.map((p, i) => rgbGap(p, b[i])));
+const livePatches = async (page: Page) => {
+  const out: number[][] = [];
+  for (const p of LIVE) out.push(await settledPatch(page, ...p));
+  return out;
+};
+
 /** Drag a rectangle selection over the photo, in fractions of the canvas. */
 async function rectSelect(page: Page, x0: number, y0: number, x1: number, y1: number) {
   await clickTab(page, 'Select');
@@ -659,15 +673,17 @@ test.describe('RAW retouch (#42): non-destructive Heal/Clone', () => {
       expect((await itemRecord(page))?.raw, 'the item stopped being a RAW').toBe(true);
       const after = await settledPatch(page, ...far);
       expect(rgbGap(before, after), 'a stroke in one corner changed the far side of the photo').toBeLessThanOrEqual(1);
+      const afterLive = await livePatches(page);
 
       // The develop is still live: Highlights still acts on the photo.
       await clickTab(page, 'RAW');
       await setRange(page, /^Highlights/, 0);
-      const flat = await settledPatch(page, ...far);
-      expect(rgbGap(after, flat), 'Highlights no longer changes a RAW that has a stroke').toBeGreaterThan(3);
+      await settledPatch(page, ...far);
+      const flatLive = await livePatches(page);
+      expect(liveGap(afterLive, flatLive), 'Highlights no longer changes a RAW that has a stroke').toBeGreaterThan(3);
       recordMetrics(testInfo, {
         [`raw_stroke_far_shift_${name}`]: Math.round(rgbGap(before, after) * 100) / 100,
-        [`raw_stroke_highlights_range_${name}`]: Math.round(rgbGap(after, flat) * 100) / 100,
+        [`raw_stroke_highlights_range_${name}`]: Math.round(liveGap(afterLive, flatLive) * 100) / 100,
       });
       expect(errors, errors.join('\n')).toEqual([]);
     });
@@ -722,6 +738,7 @@ test.describe('RAW retouch (#42): non-destructive Heal/Clone', () => {
       await settledPatch(page, ...far);
       const cut = await exportPng(page);
       const keptCut = await pngPatch(page, cut, ...far);
+      const keptCutLive = await Promise.all(LIVE.map((p) => pngPatch(page, cut, ...p)));
       const pieceCut = await pngPatch(page, cut, ...piece);
       expect(rgbGap(rgb(before), rgb(keptCut)), 'Cut to layer changed the photo outside the selection').toBeLessThanOrEqual(1);
       expect(pieceCut[3], 'the cut piece does not cover its hole').toBeGreaterThan(254);
@@ -752,7 +769,8 @@ test.describe('RAW retouch (#42): non-destructive Heal/Clone', () => {
       await expect(page.locator('.developing-badge')).toHaveCount(0, { timeout: 120_000 });
       const last = await exportPng(page);
       const flat = await pngPatch(page, last, ...far);
-      expect(rgbGap(rgb(keptCut), rgb(flat)), 'Highlights no longer changes a RAW that has a cut').toBeGreaterThan(3);
+      const flatLive = await Promise.all(LIVE.map((p) => pngPatch(page, last, ...p)));
+      expect(liveGap(keptCutLive.map(rgb), flatLive.map(rgb)), 'Highlights no longer changes a RAW that has a cut').toBeGreaterThan(3);
       expect((await pngPatch(page, last, ...painted))[3], 'the painted area is not transparent in the export').toBeLessThan(1);
 
       // A reload brings back a RAW with both holes and the same develop.
@@ -771,7 +789,7 @@ test.describe('RAW retouch (#42): non-destructive Heal/Clone', () => {
       recordMetrics(testInfo, {
         [`raw_cut_far_shift_${name}`]: Math.round(rgbGap(rgb(before), rgb(keptCut)) * 100) / 100,
         [`raw_cut_piece_gap_${name}`]: Math.round(rgbGap(rgb(pieceBefore), rgb(pieceCut)) * 100) / 100,
-        [`raw_cut_highlights_range_${name}`]: Math.round(rgbGap(rgb(keptCut), rgb(flat)) * 100) / 100,
+        [`raw_cut_highlights_range_${name}`]: Math.round(liveGap(keptCutLive.map(rgb), flatLive.map(rgb)) * 100) / 100,
       });
       expect(errors, errors.join('\n')).toEqual([]);
     });
@@ -826,6 +844,7 @@ test.describe('RAW retouch (#42): non-destructive Heal/Clone', () => {
       const filled = await exportPng(page);
       await keepRegions(page, filled, { in1: inside, away1: away });
       const kept = await pngPatch(page, filled, ...far);
+      const keptLive = await Promise.all(LIVE.map((p) => pngPatch(page, filled, ...p)));
       const made = await regionDiff(page, 'in0', 'in1');
       const outside = await regionDiff(page, 'away0', 'away1');
       expect(made.changed, 'the fill left the selected area as it was').toBeGreaterThan(0.2);
@@ -842,8 +861,8 @@ test.describe('RAW retouch (#42): non-destructive Heal/Clone', () => {
       await expect(page.locator('.developing-badge')).toHaveCount(0, { timeout: 120_000 });
       const flat = await exportPng(page);
       await keepRegions(page, flat, { in2: inside });
-      const flatFar = await pngPatch(page, flat, ...far);
-      expect(rgbGap(rgb(kept), rgb(flatFar)), 'Highlights no longer changes a RAW that has a fill').toBeGreaterThan(3);
+      const flatLive = await Promise.all(LIVE.map((p) => pngPatch(page, flat, ...p)));
+      expect(liveGap(keptLive.map(rgb), flatLive.map(rgb)), 'Highlights no longer changes a RAW that has a fill').toBeGreaterThan(3);
       const developed = await regionDiff(page, 'in1', 'in2');
       expect(developed.changed, 'Highlights does not reach the filled area').toBeGreaterThan(0.05);
 
@@ -890,7 +909,7 @@ test.describe('RAW retouch (#42): non-destructive Heal/Clone', () => {
         [`raw_fill_outside_mean_${name}`]: Math.round(outside.mean * 1e3) / 1e3,
         [`raw_fill_highlights_area_${name}`]: Math.round(developed.changed * 1e3) / 1e3,
         [`raw_fill_turn_gap_${name}`]: Math.round(carried.mean * 100) / 100,
-        [`raw_fill_highlights_range_${name}`]: Math.round(rgbGap(rgb(kept), rgb(flatFar)) * 100) / 100,
+        [`raw_fill_highlights_range_${name}`]: Math.round(liveGap(keptLive.map(rgb), flatLive.map(rgb)) * 100) / 100,
       });
       expect(errors, errors.join('\n')).toEqual([]);
     });

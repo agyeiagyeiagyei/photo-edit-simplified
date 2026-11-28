@@ -96,23 +96,25 @@ jobs:
         working-directory: tests/e2e
         run: python3 gen_dng.py ../../dl-raw/synthetic.dng
 
-      # A real camera RAW for the camera-RAW tests (#71): Sony ILCE-5000,
-      # 20 MP, 12-bit compressed ARW, CC0 from raw.pixls.us, pinned by URL and
-      # sha256. The synthetic DNG cannot stand in: it is too small for a
-      # half-size display proxy. synthetic.dng sorts after this file, so tests
-      # that take the first RAW use the camera one, as they do locally.
+      # A real camera RAW for the camera-RAW tests (#71): Sony ILCE-6000,
+      # 24 MP, 12-bit compressed ARW of a rocky creek, CC0 from raw.pixls.us,
+      # pinned by URL and sha256. At 6000 px it develops through the half-size
+      # display proxy, as the owner's camera does, and its embedded JPEG is
+      # only 1616 px. The synthetic DNG cannot stand in: it is too small for a
+      # half-size proxy. synthetic.dng sorts after this file, so tests that
+      # take the first RAW use the camera one, as they do locally.
       - name: Cache camera RAW fixture
         uses: actions/cache@v4
         with:
           path: raw-cache
-          key: raw-fixture-sony-ilce5000-v2
+          key: raw-fixture-sony-ilce6000-v1
 
       - name: Fetch camera RAW fixture
         continue-on-error: true
         run: |
-          SHA=a919c8535eed68577f1745fb9674ccf333962628ccdec6d48a6f635208467f6c
-          F=raw-cache/sony-ilce5000.ARW
-          URL='https://raw.pixls.us/getfile.php/1028/nice/Sony%20-%20ILCE-5000%20-%2012bit%2012bit%20compressed%20(3:2).ARW'
+          SHA=ce8b4957281a817d52a07a691e2468567b6c78223bd0b514ffc1c65b002b8d89
+          F=raw-cache/sony-ilce6000.ARW
+          URL='https://raw.pixls.us/getfile.php/1971/nice/Sony%20-%20ILCE-6000%20-%2012bit%2012bit%20compressed%20(3:2).ARW'
           mkdir -p raw-cache dl-raw
           if ! echo "$SHA  $F" | sha256sum -c --status 2>/dev/null; then
             rm -f "$F"
@@ -124,8 +126,8 @@ jobs:
 
       - name: Report a missing camera RAW
         run: |
-          if [ ! -f dl-raw/sony-ilce5000.ARW ]; then
-            echo "::warning title=No camera RAW::raw.pixls.us did not supply the ILCE-5000 ARW; camera-RAW tests are skipped in this run."
+          if [ ! -f dl-raw/sony-ilce6000.ARW ]; then
+            echo "::warning title=No camera RAW::raw.pixls.us did not supply the ILCE-6000 ARW; camera-RAW tests are skipped in this run."
           fi
 
       - name: Playwright suite
