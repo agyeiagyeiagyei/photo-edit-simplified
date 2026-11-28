@@ -374,6 +374,13 @@ pub(crate) fn land_proxy(state: AppState, id: usize, decoded: DecodedProxy) -> b
             }
         }
     });
+    // A sensor develop knows the true frame; a camera JPEG only its own size.
+    if decoded.developed
+        && decoded.frame.0 * decoded.frame.1 > 0
+        && state.items.with_untracked(|v| v.iter().any(|m| m.id == id && (m.width, m.height) != decoded.frame))
+    {
+        state.items.update(|v| adopt_frame_dims(v, id, decoded.frame));
+    }
     PROXY_CACHE.with(|c| {
         c.borrow_mut().insert(
             id,
