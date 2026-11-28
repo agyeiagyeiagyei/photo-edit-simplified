@@ -72,6 +72,25 @@ pub fn narrow_dithered(wide: &[u16], out: &mut [u8], w: usize, h: usize) {
     }
 }
 
+/// A 16-bit frame through a 65536-entry `table` (the camera tone curve, as
+/// [`crate::rawops::tone_table`] builds it), then [`narrow_dithered`], in one
+/// pass and without a toned 16-bit copy. Same bytes as the two steps.
+pub fn narrow_toned(wide: &[u16], table: &[u16], out: &mut [u8], w: usize, h: usize) {
+    debug_assert_eq!(wide.len(), w * h * 4, "wide: buffer size mismatch");
+    debug_assert_eq!(out.len(), wide.len(), "wide: buffer size mismatch");
+    debug_assert_eq!(table.len(), 65536, "wide: tone table size mismatch");
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let off = bayer_offset(x, y);
+            for c in 0..3 {
+                out[i + c] = ((table[wide[i + c] as usize] as u32 + off) / 257).min(255) as u8;
+            }
+            out[i + 3] = ((wide[i + 3] as u32 + 128) / 257) as u8;
+        }
+    }
+}
+
 /// Blend two 16-bit channel values by mask/255 (0 = keep `a`, 255 = take `b`).
 #[inline]
 pub fn blend16(a: u16, b: u16, m: u32) -> u16 {
@@ -80,6 +99,73 @@ pub fn blend16(a: u16, b: u16, m: u32) -> u16 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn toned_narrowing_matches_tone_then_dither() {
+        let (w, h) = (37, 19);
+        let wide: Vec<u16> = (0..w * h * 4).map(|i| ((i as u64 * 2654435761) >> 7) as u16).collect();
+        let mut knots = [0f32; 256];
+        for (v, k) in knots.iter_mut().enumerate() {
+            *k = (255.0 * (v as f32 / 255.0).powf(0.6)).min(255.0);
+        }
+        let table = widen_table(&knots);
+        let mut toned = wide.clone();
+        for px in toned.chunks_exact_mut(4) {
+            for c in 0..3 {
+                px[c] = table[px[c] as usize];
+            }
+        }
+        let mut want = vec![0u8; wide.len()];
+        narrow_dithered(&toned, &mut want, w, h);
+        let mut got = vec![0u8; wide.len()];
+        narrow_toned(&wide, &table, &mut got, w, h);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_brightening_tone_leaves_no_empty_levels_when_applied_wide() {
+        // A smooth 16-bit ramp over the darker half, brightened about 1 EV
+        // (the camera curve's job). Through an 8-bit LUT the output skips
+        // codes; toned wide and dithered once, every level in range is used.
+        let (w, h) = (512, 64);
+        let mut wide = vec![0u16; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (x as u32 * 32767 / (w as u32 - 1)) as u16;
+                let i = (y * w + x) * 4;
+                wide[i..i + 3].fill(v);
+                wide[i + 3] = 65535;
+            }
+        }
+        let mut knots = [0f32; 256];
+        for (v, k) in knots.iter_mut().enumerate() {
+            *k = (v as f32 * 1.9).min(255.0);
+        }
+        let table = widen_table(&knots);
+        let mut lut = [0u8; 256];
+        for (v, l) in lut.iter_mut().enumerate() {
+            *l = knots[v].round() as u8;
+        }
+        let mut wide_way = vec![0u8; wide.len()];
+        narrow_toned(&wide, &table, &mut wide_way, w, h);
+        let mut u8_way = vec![0u8; wide.len()];
+        narrow_plain(&wide, &mut u8_way);
+        for v in u8_way.iter_mut() {
+            *v = lut[*v as usize];
+        }
+        let empty = |px: &[u8]| {
+            let mut used = [false; 256];
+            for p in px.chunks_exact(4) {
+                used[p[0] as usize] = true;
+            }
+            let lo = used.iter().position(|&u| u).unwrap();
+            let hi = used.iter().rposition(|&u| u).unwrap();
+            (lo..=hi).filter(|&i| !used[i]).count()
+        };
+        assert!(empty(&u8_way) > 100, "the 8-bit LUT should comb: {} empty", empty(&u8_way));
+        assert_eq!(empty(&wide_way), 0, "toned wide and dithered once, no level should be empty");
+    }
+
     use super::*;
 
     #[test]

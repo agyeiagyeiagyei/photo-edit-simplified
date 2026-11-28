@@ -1567,6 +1567,17 @@ fn proxy_result(
 /// here for `raw_develop` to reuse, and either way the tone curve does.
 /// `retain` keeps those caches — false on the batch pool, whose frame the
 /// interactive worker's export can never reuse.
+/// The camera-toned 8-bit frame, remade from the 16-bit develop with the
+/// tone at full precision and one dithered quantisation (#39). rawcore tones
+/// the 8-bit frame through a 256-entry curve, which brightens by about 1 EV
+/// and so skips output codes: smooth areas of an untouched RAW showed a comb
+/// histogram. An edited RAW already renders this way, from the neutral frame.
+fn tone_from_neutral(rgba: &mut [u8], neutral: &[u16], tone: Option<&[u8; 256]>, w: usize, h: usize) {
+    if let Some(t) = tone {
+        wide::narrow_toned(neutral, &rawops::tone_table(t), rgba, w, h);
+    }
+}
+
 #[wasm_bindgen]
 pub fn raw_proxy(
     id: u32,
@@ -1574,8 +1585,9 @@ pub fn raw_proxy(
     max_edge: u32,
     retain: bool,
 ) -> Result<JsValue, JsValue> {
-    let p = rawcore::decode_raw_proxy(&bytes.to_vec(), max_edge)
+    let mut p = rawcore::decode_raw_proxy(&bytes.to_vec(), max_edge)
         .map_err(|e| JsValue::from_str(&e))?;
+    tone_from_neutral(&mut p.rgba, &p.neutral, p.tone.as_ref(), p.w, p.h);
     let (px, pw, ph) = downscale(&p.rgba, p.w, p.h, max_edge);
     // The proxy's neutral must land at the proxy buffer's dims: the app loads
     // it into the render worker under the proxy's id, whose geometry runs on
@@ -1691,8 +1703,9 @@ pub fn raw_develop(id: u32, bytes: Uint8Array, tone: Uint8Array) -> Result<JsVal
                     }
                 })
             });
-            let d = rawcore::decode_raw_wide(&bytes.to_vec(), tone.as_ref())
+            let mut d = rawcore::decode_raw_wide(&bytes.to_vec(), tone.as_ref())
                 .map_err(|e| JsValue::from_str(&e))?;
+            tone_from_neutral(&mut d.rgba, &d.neutral, d.tone.as_ref(), d.w, d.h);
             (d.rgba, d.neutral, d.w, d.h, d.white, d.tone)
         }
     };
