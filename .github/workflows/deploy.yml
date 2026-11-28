@@ -45,7 +45,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -96,27 +96,39 @@ jobs:
         working-directory: tests/e2e
         run: python3 gen_dng.py ../../dl-raw/synthetic.dng
 
-      - name: Cache RAW fixture
+      # A real camera RAW for the camera-RAW tests (#71): Sony ILCE-6000,
+      # 24 MP, 12-bit compressed ARW of a rocky creek, CC0 from raw.pixls.us,
+      # pinned by URL and sha256. At 6000 px it develops through the half-size
+      # display proxy, as the owner's camera does, and its embedded JPEG is
+      # only 1616 px. The synthetic DNG cannot stand in: it is too small for a
+      # half-size proxy. synthetic.dng sorts after this file, so tests that
+      # take the first RAW use the camera one, as they do locally.
+      - name: Cache camera RAW fixture
         uses: actions/cache@v4
         with:
-          path: dl-raw
-          key: raw-fixture-sony-ilce5000-v1
+          path: raw-cache
+          key: raw-fixture-sony-ilce6000-v1
 
-      - name: Fetch RAW fixture (best effort; the RAW spec skips without it)
+      - name: Fetch camera RAW fixture
         continue-on-error: true
         run: |
-          mkdir -p dl-raw
-          if [ -n "$(ls -A dl-raw)" ]; then echo "cached"; exit 0; fi
-          URL=$(curl -fsSL --connect-timeout 15 --max-time 120 "https://raw.pixls.us/json/getrepository.php?set=all" | python3 -c '
-          import json, sys, urllib.parse
-          for row in json.load(sys.stdin).get("data", []):
-              url = row[7] if isinstance(row, list) and len(row) > 7 else ""
-              name = urllib.parse.unquote(url)
-              if "ILCE-5000" in name and "12bit compressed" in name:
-                  print(url); break
-          ')
-          if [ -z "$URL" ]; then echo "no RAW URL in the index"; exit 0; fi
-          curl -fL --retry 2 --connect-timeout 15 --max-time 300 -o "dl-raw/$(basename "$URL")" "$URL"
+          SHA=ce8b4957281a817d52a07a691e2468567b6c78223bd0b514ffc1c65b002b8d89
+          F=raw-cache/sony-ilce6000.ARW
+          URL='https://raw.pixls.us/getfile.php/1971/nice/Sony%20-%20ILCE-6000%20-%2012bit%2012bit%20compressed%20(3:2).ARW'
+          mkdir -p raw-cache dl-raw
+          if ! echo "$SHA  $F" | sha256sum -c --status 2>/dev/null; then
+            rm -f "$F"
+            curl -fL --retry 3 --connect-timeout 15 --max-time 300 -o "$F.part" "$URL"
+            echo "$SHA  $F.part" | sha256sum -c
+            mv "$F.part" "$F"
+          fi
+          cp "$F" dl-raw/
+
+      - name: Report a missing camera RAW
+        run: |
+          if [ ! -f dl-raw/sony-ilce6000.ARW ]; then
+            echo "::warning title=No camera RAW::raw.pixls.us did not supply the ILCE-6000 ARW; camera-RAW tests are skipped in this run."
+          fi
 
       - name: Playwright suite
         working-directory: tests/e2e
