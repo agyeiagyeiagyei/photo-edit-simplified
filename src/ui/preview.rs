@@ -800,7 +800,10 @@ pub(crate) fn Preview(state: AppState, tab: RwSignal<Tab>) -> impl IntoView {
         } else {
             (w as f64, h as f64)
         };
-        let want_hi = need_w > cover_w * 1.05 || need_h > cover_h * 1.05;
+        // A RAW's preview is the camera's embedded JPEG, so a RAW always asks
+        // for a frame: where that preview covered a small dpr-1 canvas, the
+        // sensor develop was never shown and "Developing RAW…" stayed up (#68).
+        let want_hi = photo.raw || need_w > cover_w * 1.05 || need_h > cover_h * 1.05;
 
         // A restored edit can carry a RAW develop its stored proxy never saw;
         // ask for the sensor re-develop so the neutral pipeline can run.

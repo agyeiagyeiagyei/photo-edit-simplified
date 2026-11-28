@@ -221,6 +221,29 @@ test.describe('RAW (ARW/DNG) import → develop → export', () => {
     expect(errors.filter((e) => !/favicon/.test(e)), errors.join('\n')).toEqual([]);
   });
 
+  // Issue #68: where a RAW's 1024 px preview (from the camera's embedded
+  // JPEG) already covered a small dpr-1 canvas, no frame was ever asked from
+  // the sensor develop, so the view kept the camera's look and "Developing
+  // RAW…" never cleared at Fit. Needs a RAW developed as a half-size proxy;
+  // the synthetic DNG is too small for one (it reaches the badge's
+  // full-frame path).
+  test('the Developing RAW badge clears at Fit on a small dpr-1 window (#68)', async ({ browser }) => {
+    const raw = RAWS.find((p) => !/synthetic/i.test(p));
+    test.skip(!raw, 'no camera RAW in dl-raw');
+    test.setTimeout(180_000);
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    const errors = trackErrors(page);
+    await openApp(page);
+    await importFiles(page, [raw!]);
+    await expect.poll(async () => (await canvasSize(page)).cw, { timeout: 60_000 }).toBeGreaterThan(0);
+    const cw = (await canvasSize(page)).cw;
+    expect(cw * 1.05, `the ${cw} px canvas is too wide for the 1024 px preview to cover it`).toBeLessThan(1024);
+    await expect(page.locator('.developing-badge')).toHaveCount(0, { timeout: 120_000 });
+    expect(errors.filter((e) => !/favicon/.test(e)), errors.join('\n')).toEqual([]);
+    await ctx.close();
+  });
+
   test('Texture changes the developed RAW export in both directions', async ({ page }) => {
     test.setTimeout(300_000);
     const errors = trackErrors(page);
