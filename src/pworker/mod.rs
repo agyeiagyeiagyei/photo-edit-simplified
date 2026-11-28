@@ -483,6 +483,27 @@ pub fn encode_jpeg(
     )
 }
 
+/// Resample an image layer to `dw` x `dh` in the worker (#73). One copy of
+/// the pixels on this thread, transferred; `cb` gets the result.
+pub fn resample_layer(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    dw: usize,
+    dh: usize,
+    cb: impl FnOnce(Option<Vec<u8>>) + 'static,
+) -> bool {
+    let arr = Uint8Array::new_with_length(rgba.len() as u32);
+    arr.copy_from(rgba);
+    let buf = arr.buffer();
+    call(
+        "resample_layer",
+        &[arr.into(), JsValue::from(w as u32), JsValue::from(h as u32), JsValue::from(dw as u32), JsValue::from(dh as u32)],
+        &[buf.into()],
+        Box::new(move |reply| cb(reply.ok().map(|v| Uint8Array::new(&v).to_vec()))),
+    )
+}
+
 /// Like `encode_jpeg`, but structured-clones the pixels instead of
 /// transferring them: proxy persistence still needs its display copy on the
 /// app thread after the encode. Returns None when the worker is unavailable.
