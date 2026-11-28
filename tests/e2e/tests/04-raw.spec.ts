@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { openApp, trackErrors, recordMetrics, importFiles, canvasSize, clickTab, imageDims, rawFixtures, PNG_SMALL } from './helpers';
+import { openApp, trackErrors, recordMetrics, importFiles, canvasSize, clickTab, setRange, imageDims, rawFixtures, PNG_SMALL } from './helpers';
 
 // One test per RAW in dl-raw/: CI generates a synthetic DNG (small embedded JPEG, so the
 // proxy timing covers the sensor-develop path) and may also have a real ARW (camera-JPEG path).
@@ -242,6 +242,72 @@ test.describe('RAW (ARW/DNG) import → develop → export', () => {
     await expect(page.locator('.developing-badge')).toHaveCount(0, { timeout: 120_000 });
     expect(errors.filter((e) => !/favicon/.test(e)), errors.join('\n')).toEqual([]);
     await ctx.close();
+  });
+
+  // Issue #39: with every RAW setting at zero (Sharpening and Smart denoise
+  // included), the export re-encoded a frame toned through a 256-entry curve
+  // on 8-bit pixels. The curve brightens, so it skipped codes and left empty
+  // levels in smooth areas, and the export differed from what any RAW edit
+  // renders (the 16-bit path) by up to 2 codes. Tint +1 takes the 16-bit
+  // path and moves the photo by about a tenth of a level.
+  test('an untouched RAW exports as the 16-bit path renders it (#39)', async ({ page }, testInfo) => {
+    const raw = RAWS.find((p) => !/synthetic/i.test(p));
+    test.skip(!raw, 'no camera RAW in dl-raw');
+    test.setTimeout(300_000);
+    const errors = trackErrors(page);
+    await openApp(page);
+    await importFiles(page, [raw!]);
+    await expect(page.locator('.developing-badge')).toHaveCount(0, { timeout: 120_000 });
+    const exportCrop = async (slot: string) => {
+      await clickTab(page, 'Export');
+      await page.locator('label', { hasText: 'Format' }).locator('select').selectOption('png');
+      const [dl] = await Promise.all([
+        page.waitForEvent('download', { timeout: 180_000 }),
+        page.locator('button.btn.primary', { hasText: 'Download this' }).click(),
+      ]);
+      const b64 = fs.readFileSync((await dl.path())!).toString('base64');
+      await dl.delete();
+      // The middle 1500x1000 of the full-size export, kept in the page.
+      await page.evaluate(async ([s, slot]) => {
+        const bin = atob(s);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        const bmp = await createImageBitmap(new Blob([u8], { type: 'image/png' }));
+        const [W, H] = [1500, 1000];
+        const c = new OffscreenCanvas(W, H);
+        const x = c.getContext('2d')!;
+        x.drawImage(bmp, Math.round(bmp.width / 2 - W / 2), Math.round(bmp.height / 2 - H / 2), W, H, 0, 0, W, H);
+        bmp.close();
+        (window as any)[slot] = x.getImageData(0, 0, W, H).data;
+      }, [b64, slot]);
+    };
+    await clickTab(page, 'RAW');
+    await setRange(page, /^Smart denoise/, 0);
+    await setRange(page, /^Sharpening/, 0);
+    await exportCrop('__untouched');
+    await clickTab(page, 'RAW');
+    await setRange(page, /^Tint/, 1);
+    await exportCrop('__wide');
+    const gap = await page.evaluate(() => {
+      const a = (window as any).__untouched as Uint8ClampedArray;
+      const b = (window as any).__wide as Uint8ClampedArray;
+      let max = 0;
+      let over1 = 0;
+      let n = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        for (let c = 0; c < 3; c++) {
+          const d = Math.abs(a[i + c] - b[i + c]);
+          max = Math.max(max, d);
+          if (d > 1) over1++;
+          n++;
+        }
+      }
+      return { max, over1: over1 / n };
+    });
+    recordMetrics(testInfo, { raw_untouched_vs_wide_max: gap.max, raw_untouched_vs_wide_over1: Math.round(gap.over1 * 1e5) / 1e5 });
+    expect(gap.max, 'the untouched export is not what the 16-bit path renders').toBeLessThanOrEqual(1);
+    expect(gap.over1).toBe(0);
+    expect(errors.filter((e) => !/favicon/.test(e)), errors.join('\n')).toEqual([]);
   });
 
   test('Texture changes the developed RAW export in both directions', async ({ page }) => {
