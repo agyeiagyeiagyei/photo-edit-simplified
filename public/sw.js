@@ -13,11 +13,13 @@ const SHELL = [
   './', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png',
 ];
 
-// Drive grid/loupe thumbnails. They are cross-origin <img> loads, so the
-// responses are opaque: no Content-Length to budget by, hence a count cap
-// (600 entries is roughly 200 MB at Drive's usual w1600 sizes). Kept separate
-// from the shell cache so the LRU trim never touches app files, and exempt
-// from the activate sweep for the same reason.
+// Legacy Drive grid/loupe thumbnails (the fallback for files whose listing
+// carried no thumbnailLink; primary signed lh3 URLs stay in the browser's
+// HTTP cache). They are cross-origin <img> loads, so the responses are
+// opaque: no Content-Length to budget by, hence a count cap (600 entries is
+// roughly 200 MB at Drive's usual w1600 sizes). Kept separate from the shell
+// cache so the LRU trim never touches app files, and exempt from the activate
+// sweep for the same reason.
 const THUMB_CACHE = 'pes-drive-thumbs-v1';
 const THUMB_MAX = 600;
 

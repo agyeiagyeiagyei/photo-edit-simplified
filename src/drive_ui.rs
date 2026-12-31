@@ -139,7 +139,7 @@ pub(crate) fn DriveHoverLoupe(state: AppState) -> impl IntoView {
                             .drive_hover
                             .with(|h| {
                                 h.as_ref()
-                                    .map(|(id, ..)| drive::thumb_url_sz(id, 800))
+                                    .map(|(id, ..)| drive_thumb_url(state, id, 800))
                                     .unwrap_or_default()
                             })
                     }
@@ -889,6 +889,15 @@ pub(crate) fn drive_grid_thumb_w(state: AppState) -> u32 {
     ((px / 100.0).ceil() as u32 * 100).clamp(100, 400)
 }
 
+/// Thumbnail URL for a file id, using the thumbnailLink from the current
+/// folder listing when the file is known there.
+pub(crate) fn drive_thumb_url(state: AppState, id: &str, width: u32) -> String {
+    let thumb = state
+        .drive_files
+        .with(|v| v.iter().find(|f| f.id == id).and_then(|f| f.thumb.clone()));
+    drive::thumb_url(thumb.as_deref(), id, width)
+}
+
 #[component]
 pub(crate) fn DriveLoupe(state: AppState) -> impl IntoView {
     let close = move |_| {
@@ -967,6 +976,7 @@ pub(crate) fn DriveLoupe(state: AppState) -> impl IntoView {
                 };
                 let starred = state.drive_shortlist.with(|s| s.contains(&f.id));
                 let fid = f.id.clone();
+                let f_thumb = f.thumb.clone();
                 let f_import = f.clone();
                 let fid_h1 = f.id.clone();
                 let fid_h2 = f.id.clone();
@@ -994,11 +1004,12 @@ pub(crate) fn DriveLoupe(state: AppState) -> impl IntoView {
                             <img
                                 src={
                                     let id = f.id.clone();
+                                    let thumb = f_thumb.clone();
                                     move || {
                                         if hi_ready.get() {
-                                            drive::thumb_url_sz(&id, 1600)
+                                            drive::thumb_url(thumb.as_deref(), &id, 1600)
                                         } else {
-                                            drive::thumb_url_sz(&id, 800)
+                                            drive::thumb_url(thumb.as_deref(), &id, 800)
                                         }
                                     }
                                 }
@@ -1019,7 +1030,7 @@ pub(crate) fn DriveLoupe(state: AppState) -> impl IntoView {
                                 on:mouseleave=move |_| drive_hover_clear(state)
                             />
                             <img
-                                src=drive::thumb_url_sz(&f.id, 1600)
+                                src=drive::thumb_url(f.thumb.as_deref(), &f.id, 1600)
                                 style="display:none"
                                 aria-hidden="true"
                                 decoding="async"
@@ -1029,7 +1040,7 @@ pub(crate) fn DriveLoupe(state: AppState) -> impl IntoView {
                                 {warm
                                     .into_iter()
                                     .map(|id| {
-                                        view! { <img src=drive::thumb_url_sz(&id, 1600) loading="eager" decoding="async"/> }
+                                        view! { <img src=drive_thumb_url(state, &id, 1600) loading="eager" decoding="async"/> }
                                     })
                                     .collect_view()}
                                 // The loupe paints w800 before the w1600 copy
@@ -1038,7 +1049,7 @@ pub(crate) fn DriveLoupe(state: AppState) -> impl IntoView {
                                 {neighbors
                                     .into_iter()
                                     .map(|id| {
-                                        view! { <img src=drive::thumb_url_sz(&id, 800) loading="eager" decoding="async"/> }
+                                        view! { <img src=drive_thumb_url(state, &id, 800) loading="eager" decoding="async"/> }
                                     })
                                     .collect_view()}
                             </div>
@@ -1399,6 +1410,7 @@ pub(crate) fn DrivePanel(state: AppState) -> impl IntoView {
                                         let importable = f.importable();
                                         let thumb_broken = create_rw_signal(false);
                                         let fid_thumb = f.id.clone();
+                                        let f_thumb = f.thumb.clone();
                                         let fid = f.id.clone();
                                         let fid_class = f.id.clone();
                                         let fid2 = f.id.clone();
@@ -1448,8 +1460,10 @@ pub(crate) fn DrivePanel(state: AppState) -> impl IntoView {
                                                             <img
                                                                 src={
                                                                     let id = fid_thumb.clone();
+                                                                    let thumb = f_thumb.clone();
                                                                     move || {
-                                                                        drive::thumb_url_sz(
+                                                                        drive::thumb_url(
+                                                                            thumb.as_deref(),
                                                                             &id,
                                                                             drive_grid_thumb_w(state),
                                                                         )

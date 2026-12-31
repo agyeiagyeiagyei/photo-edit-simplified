@@ -238,8 +238,10 @@ Filenames are `edited-<aspect-slug>-<name>.<ext>` with `orig`, `1x1`, `4x5`,
     `index.html` to learn the current hashed asset and worker files, and
     prunes anything no longer referenced. It then claims clients and posts
     `pes-reload` so a page loads once more and picks up the new bundle.
-- **`pes-drive-thumbs-v1`** — Drive grid/loupe thumbnails
-  (`drive.google.com/thumbnail?…`). These are cross-origin `<img>` loads, so
+- **`pes-drive-thumbs-v1`** — legacy Drive grid/loupe thumbnails
+  (`drive.google.com/thumbnail?…`, the fallback for files with no
+  `thumbnailLink`; primary previews are signed `lh3` URLs and rely on the
+  browser's HTTP cache). These are cross-origin `<img>` loads, so
   responses are opaque and have no usable Content-Length; the cap is therefore
   a count, **600 entries** (roughly 200 MB at Drive's usual sizes). It is
   separated from the shell cache so the LRU trim can never delete app files,
@@ -257,8 +259,11 @@ uses a public browser API key plus OAuth with `drive.readonly` and
 `drive.file` scopes. It reads only the folder the user grants via the Picker
 and writes only files it creates.
 
-- Drive grid thumbnails come from `drive.google.com/thumbnail` and are cached
-  by the service worker as above.
+- Drive preview thumbnails come from each file's API `thumbnailLink` (a
+  signed `lh3.googleusercontent.com` URL whose auth is embedded, so it loads
+  without Google session cookies — the legacy `drive.google.com/thumbnail`
+  endpoint no longer authenticates cross-origin `<img>` loads). The legacy
+  endpoint is kept only as a fallback for files with no `thumbnailLink`.
 - Browsing a RAW in Drive decodes its embedded camera JPEG once and stores it
   in the `drive_proxies` IDB store keyed by file id; revisiting reuses it
   instead of downloading the original again.

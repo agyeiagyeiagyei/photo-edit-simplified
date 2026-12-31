@@ -42,6 +42,9 @@ pub struct DriveFile {
     /// True when the file was written by this app (appProperties marker set
     /// on upload) — shown as an "Edited" badge in the folder view.
     pub edited: bool,
+    /// Signed `lh3.googleusercontent.com` preview link from the Drive API.
+    /// Short-lived: it is only as fresh as the listing that returned it.
+    pub thumb: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -50,11 +53,33 @@ pub struct SubFolder {
     pub name: String,
 }
 
-/// Thumbnail URL usable directly in an <img> tag at a given pixel width.
-/// Drive's thumbnailLink is CORS-blocked for browser apps; this endpoint
-/// renders via the user's Google session instead.
+/// Legacy Drive thumbnail endpoint: a cross-origin cookie-auth fetch, which
+/// browsers no longer authenticate (Google session cookies are SameSite=Lax).
+/// Still works for publicly shared files; private files need `thumb_url`.
 pub fn thumb_url_sz(file_id: &str, width: u32) -> String {
     format!("https://drive.google.com/thumbnail?id={file_id}&sz=w{width}")
+}
+
+/// Rewrite a `thumbnailLink`'s size directive (`=s220`) to the requested
+/// width, keeping any trailing suffix. Links in another shape pass through.
+pub fn thumb_link_sized(link: &str, width: u32) -> String {
+    let Some(pos) = link.rfind("=s") else { return link.to_string() };
+    let rest = &link[pos + 2..];
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return link.to_string();
+    }
+    format!("{}=s{}{}", &link[..pos], width, &rest[digits..])
+}
+
+/// Thumbnail URL usable directly in an <img> tag: the API's signed
+/// `thumbnailLink` (embedded auth — loads without Google cookies) when the
+/// file has one, else the legacy endpoint as a last resort.
+pub fn thumb_url(thumb: Option<&str>, file_id: &str, width: u32) -> String {
+    match thumb {
+        Some(link) if !link.is_empty() => thumb_link_sized(link, width),
+        _ => thumb_url_sz(file_id, width),
+    }
 }
 
 impl DriveFile {
@@ -243,7 +268,7 @@ pub async fn list_folder(
     loop {
         let mut url = format!(
             "https://www.googleapis.com/drive/v3/files?q={}\
-             &fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,appProperties)\
+             &fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,appProperties,thumbnailLink)\
              &orderBy={}&pageSize=200\
              &supportsAllDrives=true&includeItemsFromAllDrives=true",
             js_sys::encode_uri_component(&q),
@@ -278,6 +303,7 @@ pub async fn list_folder(
                 .and_then(|p| js_str(&p, "pes_edited"))
                 .as_deref()
                 == Some("1");
+            let thumb = js_str(&f, "thumbnailLink");
             files.push(DriveFile {
                 id,
                 name,
@@ -286,6 +312,7 @@ pub async fn list_folder(
                 modified,
                 parent: folder_id.to_string(),
                 edited,
+                thumb,
             });
         }
         page_token = js_str(&json, "nextPageToken");
@@ -391,7 +418,7 @@ pub async fn download_file(token: &str, file_id: &str) -> Result<Vec<u8>, JsValu
 pub async fn get_file(token: &str, file_id: &str) -> Result<DriveFile, JsValue> {
     let url = format!(
         "https://www.googleapis.com/drive/v3/files/{}\
-         ?fields=id,name,mimeType,size,modifiedTime,appProperties,parents\
+         ?fields=id,name,mimeType,size,modifiedTime,appProperties,parents,thumbnailLink\
          &supportsAllDrives=true",
         js_sys::encode_uri_component(file_id)
     );
@@ -415,7 +442,8 @@ pub async fn get_file(token: &str, file_id: &str) -> Result<DriveFile, JsValue> 
         .and_then(|p| js_str(&p, "pes_edited"))
         .as_deref()
         == Some("1");
-    Ok(DriveFile { id, name, mime, size_kb, modified, parent, edited })
+    let thumb = js_str(&json, "thumbnailLink");
+    Ok(DriveFile { id, name, mime, size_kb, modified, parent, edited, thumb })
 }
 
 fn json_escape(s: &str) -> String {
@@ -542,5 +570,40 @@ mod tests {
         assert!(!apply_pending_unstars(&mut starred, &set(&["x"])));
         assert!(!apply_pending_unstars(&mut starred, &HashSet::new()));
         assert_eq!(starred, set(&["a"]));
+    }
+
+    #[test]
+    fn thumbnail_link_size_is_rewritten_in_place() {
+        assert_eq!(
+            thumb_link_sized("https://lh3.googleusercontent.com/abc=s220", 800),
+            "https://lh3.googleusercontent.com/abc=s800"
+        );
+        assert_eq!(
+            thumb_link_sized("https://lh3.googleusercontent.com/abc=s220-c", 1600),
+            "https://lh3.googleusercontent.com/abc=s1600-c"
+        );
+    }
+
+    #[test]
+    fn thumbnail_link_in_another_shape_passes_through() {
+        let odd = "https://lh3.googleusercontent.com/abc";
+        assert_eq!(thumb_link_sized(odd, 400), odd);
+        assert_eq!(thumb_link_sized("https://x/s=zz", 400), "https://x/s=zz");
+    }
+
+    #[test]
+    fn thumb_url_prefers_the_api_link_and_falls_back_to_the_legacy_endpoint() {
+        assert_eq!(
+            thumb_url(Some("https://lh3.googleusercontent.com/abc=s220"), "id1", 400),
+            "https://lh3.googleusercontent.com/abc=s400"
+        );
+        assert_eq!(
+            thumb_url(None, "id1", 400),
+            "https://drive.google.com/thumbnail?id=id1&sz=w400"
+        );
+        assert_eq!(
+            thumb_url(Some(""), "id1", 400),
+            "https://drive.google.com/thumbnail?id=id1&sz=w400"
+        );
     }
 }
