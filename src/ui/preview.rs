@@ -290,6 +290,7 @@ fn copy_canvas_pixels(from: &web_sys::HtmlCanvasElement, to: &web_sys::HtmlCanva
 #[component]
 pub(crate) fn Preview(state: AppState, tab: RwSignal<Tab>) -> impl IntoView {
     let canvas_ref = create_node_ref::<html::Canvas>();
+    set_layer_repaint(state);
     let working = create_rw_signal((1usize, 1usize));
     let layer_drag = create_rw_signal(None::<(usize, f32, f32, f32, f32)>);
     let xform_drag = create_rw_signal(None::<XformDrag>);

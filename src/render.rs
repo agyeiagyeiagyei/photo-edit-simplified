@@ -205,15 +205,127 @@ pub(crate) fn draw_brush_layer(ctx: &web_sys::CanvasRenderingContext2d, layer: &
     ctx.restore();
 }
 
+/// An image layer resampled to the size it is drawn at, so a move or an
+/// unrelated edit redraws it without resampling again. `canvas` is None while
+/// the worker is still making it.
+struct LayerView {
+    src: std::rc::Weak<Vec<u8>>,
+    rev: u64,
+    w: usize,
+    h: usize,
+    canvas: Option<web_sys::HtmlCanvasElement>,
+}
+
+thread_local! {
+    static LAYER_VIEWS: RefCell<Vec<LayerView>> = const { RefCell::new(Vec::new()) };
+    /// Repaints the preview once a resampled layer lands.
+    static LAYER_REPAINT: Cell<Option<AppState>> = const { Cell::new(None) };
+    /// Off while an export composites: it draws once, at its own size.
+    static LAYER_RESAMPLE: Cell<bool> = const { Cell::new(true) };
+}
+
+pub(crate) fn set_layer_repaint(state: AppState) {
+    LAYER_REPAINT.with(|s| s.set(Some(state)));
+}
+
+/// Composite with layers drawn as they are (or as already resampled), asking
+/// the worker for nothing: an export draws once, at its own size.
+pub(crate) fn without_layer_resample<R>(f: impl FnOnce() -> R) -> R {
+    LAYER_RESAMPLE.with(|r| r.set(false));
+    let out = f();
+    LAYER_RESAMPLE.with(|r| r.set(true));
+    out
+}
+
+/// The layer's pixels as a canvas to draw at `dw` x `dh`. Layers composite
+/// onto the photo's frame at the frame's own size, so drawn smaller than its
+/// pixels a layer goes through the resampler that made the frame (#73): an
+/// area average from 2x down. One canvas draw from full size reads only a few
+/// source pixels per output pixel and let grain alias through, so at Fit a
+/// copy looked grainier than the photo under it. The resample runs in the
+/// worker, from tens to hundreds of milliseconds for a big layer, and the
+/// layer shows as before until it lands.
+fn raster_canvas(r: &state::RasterLayer, dw: f64, dh: f64) -> web_sys::HtmlCanvasElement {
+    let (tw, th) = (dw.round() as usize, dh.round() as usize);
+    let full = || {
+        let canvas = web::create_canvas(r.width as u32, r.height as u32);
+        web::put_pixels(&canvas, &r.pixels, r.width as u32, r.height as u32);
+        canvas
+    };
+    if tw == 0 || th == 0 || tw >= r.width || th >= r.height {
+        return full();
+    }
+    let ptr = Rc::as_ptr(&r.pixels);
+    let found = LAYER_VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        views.retain(|v| v.src.strong_count() > 0);
+        views
+            .iter()
+            .find(|v| v.src.as_ptr() == ptr && v.rev == r.rev && (v.w, v.h) == (tw, th))
+            .map(|v| v.canvas.clone())
+    });
+    match found {
+        Some(Some(canvas)) => return canvas,
+        Some(None) => return full(),
+        None => {}
+    }
+    if !LAYER_RESAMPLE.with(|r| r.get()) {
+        return full();
+    }
+    let src = Rc::downgrade(&r.pixels);
+    let rev = r.rev;
+    LAYER_VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        views.push(LayerView { src: src.clone(), rev, w: tw, h: th, canvas: None });
+        if views.len() > 8 {
+            views.remove(0);
+        }
+    });
+    let sent = pworker::resample_layer(&r.pixels, r.width, r.height, tw, th, move |px| {
+        let canvas = px.filter(|px| px.len() == tw * th * 4).map(|px| {
+            let canvas = web::create_canvas(tw as u32, th as u32);
+            web::put_pixels(&canvas, &px, tw as u32, th as u32);
+            canvas
+        });
+        LAYER_VIEWS.with(|views| {
+            let mut views = views.borrow_mut();
+            let at = views.iter().position(|v| v.src.as_ptr() == src.as_ptr() && v.rev == rev && (v.w, v.h) == (tw, th));
+            match (at, canvas) {
+                (Some(i), Some(c)) => views[i].canvas = Some(c),
+                // A failed resample leaves the layer drawn as it is.
+                (Some(i), None) => {
+                    views.remove(i);
+                }
+                _ => {}
+            }
+        });
+        // The soft preview composites on every paint; a sharp frame was
+        // composited once, with the layer drawn as it was, and stays on
+        // screen while a fresh one composites the resampled layer.
+        clear_overlay_segments();
+        HI_CACHE.with(|c| {
+            if let Some(hi) = c.borrow_mut().as_mut() {
+                hi.stand_in = true;
+            }
+        });
+        if let Some(state) = LAYER_REPAINT.with(|s| s.get()) {
+            state.hi_built.update(|g| *g += 1);
+        }
+    });
+    if !sent {
+        LAYER_VIEWS.with(|views| views.borrow_mut().retain(|v| !(v.src.as_ptr() == ptr && v.rev == rev && (v.w, v.h) == (tw, th))));
+    }
+    full()
+}
+
 pub(crate) fn draw_raster_layer(ctx: &web_sys::CanvasRenderingContext2d, layer: &state::Layer, w: f64, h: f64) {
     let LayerKind::Raster(r) = &layer.kind else { return };
     if r.width == 0 || r.height == 0 {
         return;
     }
-    let canvas = web::create_canvas(r.width as u32, r.height as u32);
-    web::put_pixels(&canvas, &r.pixels, r.width as u32, r.height as u32);
     let dw = (r.scale * w as f32) as f64;
     let dh = dw * r.height as f64 / r.width as f64;
+    let canvas = raster_canvas(r, dw, dh);
     let dx = (r.x as f64 * w) - dw / 2.0;
     let dy = (r.y as f64 * h) - dh / 2.0;
     ctx.save();

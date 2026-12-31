@@ -165,15 +165,23 @@ impl Sample for u16 {
 
 /// Resample RGBA8 pixels from `sw`×`sh` to `dw`×`dh`.
 pub fn resample(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
-    resample_impl(src, sw, sh, dw, dh)
+    resample_impl::<u8, false>(src, sw, sh, dw, dh)
+}
+
+/// Resample RGBA8 pixels whose alpha varies (an image layer): each colour is
+/// weighted by its alpha, so a transparent pixel lends nothing to an edge.
+/// Opaque pixels resample as [`resample`] does, within a code.
+pub fn resample_alpha(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+    resample_impl::<u8, true>(src, sw, sh, dw, dh)
 }
 
 /// Resample a 16-bit RGBA frame (the neutral RAW develop) between sizes.
 pub fn resample_wide(src: &[u16], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u16> {
-    resample_impl(src, sw, sh, dw, dh)
+    resample_impl::<u16, false>(src, sw, sh, dw, dh)
 }
 
-fn resample_impl<T: Sample>(
+/// `PREMUL` (8-bit only) weights colours by alpha and divides it back out.
+fn resample_impl<T: Sample, const PREMUL: bool>(
     src: &[T],
     sw: usize,
     sh: usize,
@@ -208,10 +216,12 @@ fn resample_impl<T: Sample>(
                 let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 for (k, &w) in wgt.iter().enumerate() {
                     let p = (start + k) * 4;
-                    r += src_row[p].to_f32() * w;
-                    g += src_row[p + 1].to_f32() * w;
-                    b += src_row[p + 2].to_f32() * w;
-                    a += src_row[p + 3].to_f32() * w;
+                    let alpha = src_row[p + 3].to_f32();
+                    let wc = if PREMUL { w * alpha * (1.0 / 255.0) } else { w };
+                    r += src_row[p].to_f32() * wc;
+                    g += src_row[p + 1].to_f32() * wc;
+                    b += src_row[p + 2].to_f32() * wc;
+                    a += alpha * w;
                 }
                 let o = dx * 4;
                 dst_row[o] = r;
@@ -233,6 +243,10 @@ fn resample_impl<T: Sample>(
                     g += tmp[p + 1] * w;
                     b += tmp[p + 2] * w;
                     a += tmp[p + 3] * w;
+                }
+                if PREMUL {
+                    let k = if a > 0.0 { 255.0 / a } else { 0.0 };
+                    (r, g, b) = (r * k, g * k, b * k);
                 }
                 let o = dx * 4;
                 dst_row[o] = T::from_f32(r);
@@ -373,5 +387,62 @@ mod tests {
         assert_eq!(w, 10);
         assert_eq!(h, 5);
         assert_eq!(out.len(), 10 * 5 * 4);
+    }
+
+    fn noise(w: usize, h: usize, alpha: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+        let mut seed = 0x2545_f491u32;
+        let mut out = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                for _ in 0..3 {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    out.push((seed >> 24) as u8);
+                }
+                out.push(alpha(x, y));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn alpha_resample_of_an_opaque_layer_matches_the_frame_resample() {
+        let px = noise(301, 203, |_, _| 255);
+        for (dw, dh) in [(75, 51), (150, 101), (260, 180)] {
+            let a = resample(&px, 301, 203, dw, dh);
+            let b = resample_alpha(&px, 301, 203, dw, dh);
+            let worst = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+            assert!(worst <= 1, "{dw}x{dh}: off by {worst}");
+        }
+    }
+
+    #[test]
+    fn transparent_pixels_lend_no_colour_to_an_edge() {
+        // A red square on transparent black. A straight resample darkens the
+        // square's edge towards the black; the alpha-weighted one keeps it red.
+        let (w, h) = (64, 64);
+        let mut px = vec![0u8; w * h * 4];
+        for y in 16..48 {
+            for x in 16..48 {
+                px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[220, 40, 30, 255]);
+            }
+        }
+        let straight = resample(&px, w, h, 19, 19);
+        let weighted = resample_alpha(&px, w, h, 19, 19);
+        let mut edge_seen = false;
+        for (s, a) in straight.chunks_exact(4).zip(weighted.chunks_exact(4)) {
+            assert_eq!(s[3], a[3], "alpha must not depend on the mode");
+            if a[3] == 0 {
+                assert_eq!(&a[..3], &[0, 0, 0]);
+            } else if a[3] > 8 {
+                assert!(a[0].abs_diff(220) <= 2 && a[1].abs_diff(40) <= 2 && a[2].abs_diff(30) <= 2, "{a:?}");
+                if a[3] < 250 {
+                    edge_seen = true;
+                    assert!(s[0] < 200, "the straight resample should darken a partial edge: {s:?}");
+                }
+            }
+        }
+        assert!(edge_seen, "the test needs partially covered edge pixels");
     }
 }
